@@ -1,0 +1,5 @@
+@"
+streamlit
+pandas
+plotly
+"@ | Set-Content -Encoding UTF8 requirements.txt
