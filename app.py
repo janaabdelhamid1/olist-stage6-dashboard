@@ -1,4 +1,4 @@
-﻿import re
+import re
 import sqlite3
 from pathlib import Path
 
@@ -338,7 +338,7 @@ def load_stage5_data():
     )
 
 
-st.title("Olist Data Warehouse â€” Analytics, ML & RFM Dashboard")
+st.title("Olist Data Warehouse — Analytics, ML & RFM Dashboard")
 
 df_orders, df_items, _ = load_warehouse("olist_dw_backupp.sql")
 
@@ -446,7 +446,7 @@ with tab2:
             .sort_values("year_month")
         )
         st.plotly_chart(
-            px.line(sla_monthly, x="year_month", y="late_rate", title="Monthly Late Delivery Rate (%) â€” Stage 4 EDA"),
+            px.line(sla_monthly, x="year_month", y="late_rate", title="Monthly Late Delivery Rate (%) — Stage 4 EDA"),
             use_container_width=True,
         )
     if "seller_handling_days" in filtered_orders.columns and filtered_orders["seller_handling_days"].notna().any():
@@ -542,6 +542,3 @@ with tab5:
             st.dataframe(segments_df.head(100), use_container_width=True)
     else:
         st.info("stage 5/customer_segments.csv not found.")
-from stage6_7_patch import render_missing_sections
-render_missing_sections(locals().get('df') if 'df' in locals() else locals().get('filtered_df'))
-
