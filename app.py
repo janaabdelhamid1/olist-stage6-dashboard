@@ -418,14 +418,13 @@ r2c1.metric("Avg Review Score", avg_review)
 r2c2.metric("Freight-to-Price", f"{avg_freight_ratio:.1f}%" if avg_freight_ratio is not None else "N/A")
 r2c3.metric("Seller Handling", f"{avg_handling:.1f} d" if avg_handling is not None else "N/A")
 
-tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "Revenue & Categories",
     "Delivery & SLA",
     "Regional Analysis",
     "Data Table",
     "ML & RFM (Stage 5)",
     "OLAP Operations (ROLAP)",
-    "Business Insights (Stage 7)",
 ])
 
 with tab1:
@@ -611,30 +610,3 @@ with tab6:
                 fill_value=0.0,
             )
             st.dataframe(pivot_tbl)
-
-with tab7:
-    st.subheader("Stage 7: Business Insights & Recommendations")
-    if {"customer_state", "is_late"}.issubset(filtered_orders.columns) and not filtered_orders.empty:
-        by_state = (
-            filtered_orders.groupby("customer_state", as_index=False)
-            .agg(
-                orders=("order_id", "nunique"),
-                late_pct=("is_late", lambda s: pd.to_numeric(s, errors="coerce").mean() * 100),
-            )
-            .query("orders >= 50")
-            .sort_values("late_pct", ascending=False)
-        )
-        if not by_state.empty:
-            top_row = by_state.iloc[0]
-            st.info(
-                f"Highest late-delivery state (among states with >= 50 orders): "
-                f"**{top_row['customer_state']}** at **{top_row['late_pct']:.1f}%** late across **{int(top_row['orders']):,}** orders."
-            )
-
-    st.markdown(
-        "1. **Renegotiate Carrier SLAs in High-Delay States:** Prioritize regional fulfillment hubs and backup carriers on corridors with the highest late-delivery rates.\n"
-        "2. **Tighten Seller Handling Windows:** Flag sellers whose `seller_handling_days` exceeds the marketplace average before carrier handoff.\n"
-        "3. **Reduce Freight-to-Price Friction:** Bundle heavy, low-price items or set free-shipping thresholds where shipping consumes a large share of item price.\n"
-        "4. **Target RFM Segments Differently:** Reward *Champions* and *Loyal* segments with early access, and send win-back offers to *At-Risk* and *Hibernating* customers.\n"
-        "5. **Trigger Proactive Late-Order Alerts:** Use the leak-free `is_late` model at order approval to warn high-risk buyers before the estimated delivery date passes."
-    )
