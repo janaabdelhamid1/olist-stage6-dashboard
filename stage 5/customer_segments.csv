@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 customer_unique_id,Recency,Frequency,Monetary,avg_review,late_rate,segment
 0000366f3b9a7992bf8c76cfdf3221e2,112,1,141.9,5.0,0.0,Recent high spenders
 0000b849f77a49e4a4ce2b2a4ca5be3f,115,1,27.189999999999998,4.0,0.0,Recent low spenders
@@ -93358,7 +93357,6 @@ fffea47cd6d3cc0a88bd621562a9d061,262,1,84.58,4.0,0.0,Recent low spenders
 ffff371b4d645b6ecea244b27531430a,568,1,112.46000000000001,5.0,0.0,Lapsed customers
 ffff5962728ec6157033ef9805bacc48,119,1,133.69,5.0,0.0,Recent high spenders
 ffffd2657e2aad2907e67c3e9daecbeb,484,1,71.56,5.0,0.0,Lapsed customers
-=======
 customer_unique_id,Recency,Frequency,Monetary,avg_review,late_rate,segment
 0000366f3b9a7992bf8c76cfdf3221e2,112,1,141.9,5.0,0.0,Recent high spenders
 0000b849f77a49e4a4ce2b2a4ca5be3f,115,1,27.189999999999998,4.0,0.0,Recent low spenders
@@ -186718,4 +186716,3 @@ fffea47cd6d3cc0a88bd621562a9d061,262,1,84.58,4.0,0.0,Recent low spenders
 ffff371b4d645b6ecea244b27531430a,568,1,112.46000000000001,5.0,0.0,Lapsed customers
 ffff5962728ec6157033ef9805bacc48,119,1,133.69,5.0,0.0,Recent high spenders
 ffffd2657e2aad2907e67c3e9daecbeb,484,1,71.56,5.0,0.0,Lapsed customers
->>>>>>> 554086fda000b2a78a966514ee7fc34afae31a61
