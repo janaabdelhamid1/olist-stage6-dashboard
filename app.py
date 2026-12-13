@@ -28,6 +28,21 @@ def _find_file(filename: str, extra_folders=()) -> Path:
     return here / filename
 
 
+def _clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df.columns = [str(c).strip().lower() for c in df.columns]
+    df = df.loc[:, ~pd.Index(df.columns).str.startswith("unnamed")]
+    if not df.empty:
+        first_col = df.columns[0]
+        first_vals = df[first_col].astype(str).str.strip()
+        bad_mask = first_vals.str.match(r"^(<<<<<<<|=======|>>>>>>>)") | (first_vals.str.lower() == first_col)
+        df = df.loc[~bad_mask].reset_index(drop=True)
+    for col in ("recency", "frequency", "monetary", "avg_review", "late_rate"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df
+
+
 def _normalize_sql(raw_sql: str) -> str:
     raw_sql = raw_sql.lstrip("\ufeff").replace("\x00", "")
     lines = []
@@ -190,8 +205,7 @@ def load_warehouse(sql_filename: str = "olist_dw_backupp.sql"):
         actual = tables.get(name.lower())
         if actual:
             df = pd.read_sql_query(f'SELECT * FROM "{actual}"', conn)
-            df.columns = [c.strip().lower() for c in df.columns]
-            return df
+            return _clean_dataframe(df)
         return pd.DataFrame()
 
     fact_orders = _read_table("fact_orders")
@@ -207,8 +221,7 @@ def load_warehouse(sql_filename: str = "olist_dw_backupp.sql"):
         stage5_orders_path = _find_folder("stage5") / "olist_orders_dataset.csv"
 
     if stage5_orders_path.exists():
-        s5_orders = pd.read_csv(stage5_orders_path)
-        s5_orders.columns = [c.strip().lower() for c in s5_orders.columns]
+        s5_orders = _clean_dataframe(pd.read_csv(stage5_orders_path, low_memory=False))
         if len(s5_orders) >= len(fact_orders):
             if not fact_orders.empty and "order_id" in fact_orders.columns and "order_id" in s5_orders.columns:
                 extra_cols = ["order_id"] + [c for c in fact_orders.columns if c not in s5_orders.columns]
@@ -231,26 +244,25 @@ def load_warehouse(sql_filename: str = "olist_dw_backupp.sql"):
         for folder in ("stage 5", "stage5"):
             seg_path = _find_folder(folder) / "customer_segments.csv"
             if seg_path.exists():
-                seg_df = pd.read_csv(seg_path)
-                seg_df.columns = [c.strip().lower() for c in seg_df.columns]
+                seg_df = _clean_dataframe(pd.read_csv(seg_path, low_memory=False))
                 join_key = _first_existing(seg_df, ["customer_unique_id", "customer_id"])
                 if join_key and join_key in df_orders.columns and "customer_state" in seg_df.columns:
-                    df_orders = df_orders.merge(
-                        seg_df[[join_key, "customer_state"]].drop_duplicates(join_key),
-                        on=join_key,
-                        how="left",
-                    )
+                    keep = [c for c in [join_key, "customer_state", "customer_city"] if c in seg_df.columns]
+                    df_orders = df_orders.merge(seg_df[keep].drop_duplicates(join_key), on=join_key, how="left")
                 break
 
     purchase_col = _first_existing(df_orders, ["order_purchase_timestamp", "purchase_date", "order_purchase_date"])
     if purchase_col:
         dt = pd.to_datetime(df_orders[purchase_col], errors="coerce")
         df_orders["year"] = dt.dt.year
+        df_orders["quarter"] = "Q" + dt.dt.quarter.astype("Int64").astype(str)
         df_orders["year_month"] = dt.dt.to_period("M").astype(str)
     elif "date_key" in df_orders.columns and not dim_date.empty and "date_key" in dim_date.columns:
         date_cols = [c for c in ["date_key", "year", "month"] if c in dim_date.columns]
         df_orders = df_orders.merge(dim_date[date_cols].drop_duplicates("date_key"), on="date_key", how="left")
         if {"year", "month"}.issubset(df_orders.columns):
+            m_num = pd.to_numeric(df_orders["month"], errors="coerce")
+            df_orders["quarter"] = "Q" + (((m_num - 1) // 3) + 1).astype("Int64").astype(str)
             df_orders["year_month"] = (
                 df_orders["year"].astype("Int64").astype(str)
                 + "-"
@@ -321,9 +333,7 @@ def load_stage5_data():
         for folder in folders:
             path = _find_folder(folder) / filename
             if path.exists():
-                df = pd.read_csv(path)
-                df.columns = [c.strip().lower() for c in df.columns]
-                return df
+                return _clean_dataframe(pd.read_csv(path, low_memory=False))
         return None
 
     segments_df = _read_first("customer_segments.csv", ("stage 5", "stage5"))
@@ -342,7 +352,7 @@ st.title("Olist Data Warehouse — Analytics, ML & RFM Dashboard")
 
 df_orders, df_items, _ = load_warehouse("olist_dw_backupp.sql")
 
-st.sidebar.header("Filters")
+st.sidebar.header("Filters (Slice & Dice)")
 years = sorted(df_orders["year"].dropna().unique().tolist()) if "year" in df_orders.columns else []
 states = sorted(df_orders["customer_state"].dropna().unique().tolist()) if "customer_state" in df_orders.columns else []
 statuses = sorted(df_orders["order_status"].dropna().unique().tolist()) if "order_status" in df_orders.columns else []
@@ -408,18 +418,20 @@ r2c1.metric("Avg Review Score", avg_review)
 r2c2.metric("Freight-to-Price", f"{avg_freight_ratio:.1f}%" if avg_freight_ratio is not None else "N/A")
 r2c3.metric("Seller Handling", f"{avg_handling:.1f} d" if avg_handling is not None else "N/A")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "Revenue & Categories",
     "Delivery & SLA",
     "Regional Analysis",
     "Data Table",
     "ML & RFM (Stage 5)",
+    "OLAP Operations (ROLAP)",
+    "Business Insights (Stage 7)",
 ])
 
 with tab1:
     if {"year_month", "order_revenue"}.issubset(filtered_orders.columns) and not filtered_orders.empty:
         monthly = filtered_orders.groupby("year_month", as_index=False)["order_revenue"].sum().sort_values("year_month")
-        st.plotly_chart(px.line(monthly, x="year_month", y="order_revenue", title="Monthly Revenue"), use_container_width=True)
+        st.plotly_chart(px.line(monthly, x="year_month", y="order_revenue", title="Monthly Revenue"))
 
     cat_col = (
         "product_category_name_english"
@@ -434,8 +446,7 @@ with tab1:
             .head(8)
         )
         st.plotly_chart(
-            px.bar(top_cats, x="item_total", y=cat_col, orientation="h", title="Top 8 Categories by Revenue"),
-            use_container_width=True,
+            px.bar(top_cats, x="item_total", y=cat_col, orientation="h", title="Top 8 Categories by Revenue")
         )
 
 with tab2:
@@ -446,13 +457,11 @@ with tab2:
             .sort_values("year_month")
         )
         st.plotly_chart(
-            px.line(sla_monthly, x="year_month", y="late_rate", title="Monthly Late Delivery Rate (%) — Stage 4 EDA"),
-            use_container_width=True,
+            px.line(sla_monthly, x="year_month", y="late_rate", title="Monthly Late Delivery Rate (%) — Stage 4 EDA")
         )
     if "seller_handling_days" in filtered_orders.columns and filtered_orders["seller_handling_days"].notna().any():
         st.plotly_chart(
-            px.histogram(filtered_orders, x="seller_handling_days", nbins=30, title="Seller Handling Days Distribution"),
-            use_container_width=True,
+            px.histogram(filtered_orders, x="seller_handling_days", nbins=30, title="Seller Handling Days Distribution")
         )
 
 with tab3:
@@ -464,8 +473,7 @@ with tab3:
             .head(12)
         )
         st.plotly_chart(
-            px.bar(state_late, x="customer_state", y="late_rate", title="Top 12 States by Late Delivery Rate (%)"),
-            use_container_width=True,
+            px.bar(state_late, x="customer_state", y="late_rate", title="Top 12 States by Late Delivery Rate (%)")
         )
 
     if {"customer_state", "freight_ratio"}.issubset(filtered_orders.columns) and not filtered_orders.empty:
@@ -476,12 +484,11 @@ with tab3:
             .head(12)
         )
         st.plotly_chart(
-            px.bar(state_freight, x="customer_state", y="avg_freight_ratio", title="Top 12 States by Avg Freight-to-Price Ratio"),
-            use_container_width=True,
+            px.bar(state_freight, x="customer_state", y="avg_freight_ratio", title="Top 12 States by Avg Freight-to-Price Ratio")
         )
 
 with tab4:
-    st.dataframe(filtered_orders.head(500), use_container_width=True)
+    st.dataframe(filtered_orders.head(500))
     csv_bytes = filtered_orders.to_csv(index=False).encode("utf-8")
     st.download_button(
         label="Download Filtered Orders CSV",
@@ -493,17 +500,27 @@ with tab4:
 with tab5:
     metrics_df, feat_imp_df, profiles_df, segments_df = load_stage5_data()
 
-    st.subheader("Late-Order Classification")
+    st.subheader("Late-Order Classification & Data Leakage Policy")
+    st.markdown(
+        "- **Target (`is_late`):** `1` if `order_delivered_customer_date > order_estimated_delivery_date`, else `0`.\n"
+        "- **Prediction Time:** Order checkout / approval (before actual delivery occurs).\n"
+        "- **Excluded Leakage Features:** `delay_days`, `is_late`, `order_delivered_customer_date`, and "
+        "`order_delivered_carrier_date` are excluded from model inputs (`X`) because they are only known after delivery."
+    )
+
     if metrics_df is not None and not metrics_df.empty:
-        st.dataframe(metrics_df, use_container_width=True)
+        st.dataframe(metrics_df)
     else:
         st.info("stage 5/model_metrics.csv not found.")
 
     if feat_imp_df is not None and not feat_imp_df.empty:
-        st.subheader("Feature Importance")
+        st.subheader("Feature Importance (Leak-Free Features)")
         num_cols = feat_imp_df.select_dtypes(include="number").columns.tolist()
         cat_cols = [c for c in feat_imp_df.columns if c not in num_cols]
-        if num_cols and cat_cols:
+        if cat_cols:
+            leak_names = {"delay_days", "is_late", "order_delivered_customer_date", "order_delivered_carrier_date"}
+            feat_imp_df = feat_imp_df.loc[~feat_imp_df[cat_cols[0]].astype(str).str.strip().str.lower().isin(leak_names)]
+        if num_cols and cat_cols and not feat_imp_df.empty:
             imp_sorted = feat_imp_df.sort_values(num_cols[0], ascending=True)
             st.plotly_chart(
                 px.bar(
@@ -512,22 +529,24 @@ with tab5:
                     y=cat_cols[0],
                     orientation="h",
                     title="Feature Importance",
-                ),
-                use_container_width=True,
+                )
             )
         else:
-            st.dataframe(feat_imp_df, use_container_width=True)
+            st.dataframe(feat_imp_df)
 
     st.subheader("RFM Customer Segmentation")
     if profiles_df is not None and not profiles_df.empty:
-        st.dataframe(profiles_df, use_container_width=True)
+        st.dataframe(profiles_df)
 
     if segments_df is not None and not segments_df.empty:
         rec_col = _first_existing(segments_df, ["recency", "recency_days", "r_value"])
         mon_col = _first_existing(segments_df, ["monetary", "monetary_value", "total_spent", "m_value"])
         seg_col = _first_existing(segments_df, ["segment", "segment_name", "cluster_name", "cluster"])
         if rec_col and mon_col and seg_col:
-            plot_df = segments_df.sample(min(len(segments_df), 5000), random_state=42)
+            plot_df = segments_df.dropna(subset=[rec_col, mon_col]).sample(
+                min(int(segments_df[[rec_col, mon_col]].dropna().shape[0]), 5000),
+                random_state=42,
+            )
             st.plotly_chart(
                 px.scatter(
                     plot_df,
@@ -535,10 +554,87 @@ with tab5:
                     y=mon_col,
                     color=seg_col,
                     title="RFM Segments (Recency vs Monetary)",
-                ),
-                use_container_width=True,
+                )
             )
         else:
-            st.dataframe(segments_df.head(100), use_container_width=True)
+            st.dataframe(segments_df.head(100))
     else:
         st.info("stage 5/customer_segments.csv not found.")
+
+with tab6:
+    st.subheader("OLAP Server Type: ROLAP (Relational OLAP)")
+    st.markdown(
+        "This warehouse uses **ROLAP** on top of a relational Star Schema (`olist_dw_backupp.sql` loaded into SQLite), "
+        "rather than a pre-built multidimensional **MOLAP** cube or hybrid **HOLAP** server. "
+        "ROLAP was chosen because Olist has ~100k orders, making dynamic `GROUP BY` aggregations fast, "
+        "simple to refresh from new batches, and zero-cost to host on Streamlit Community Cloud. "
+        "Sidebar filters implement **Slice** and **Dice**; the controls below implement **Roll-up**, **Drill-down**, and **Pivot**."
+    )
+
+    if not filtered_orders.empty:
+        olap_op = st.radio(
+            "Roll-up / Drill-down Level",
+            ["Roll-up: Year", "Drill-down: Year -> Quarter", "Drill-down: Year-Month", "Drill-down: State -> City"],
+            horizontal=True,
+        )
+        id_col = "order_id" if "order_id" in filtered_orders.columns else filtered_orders.columns[0]
+        agg_spec = {"orders": (id_col, "nunique")}
+        if "order_revenue" in filtered_orders.columns:
+            agg_spec["revenue"] = ("order_revenue", "sum")
+
+        if olap_op == "Roll-up: Year" and "year" in filtered_orders.columns:
+            st.dataframe(filtered_orders.groupby("year", as_index=False).agg(**agg_spec))
+        elif olap_op == "Drill-down: Year -> Quarter" and {"year", "quarter"}.issubset(filtered_orders.columns):
+            st.dataframe(filtered_orders.groupby(["year", "quarter"], as_index=False).agg(**agg_spec))
+        elif olap_op == "Drill-down: Year-Month" and "year_month" in filtered_orders.columns:
+            st.dataframe(filtered_orders.groupby("year_month", as_index=False).agg(**agg_spec).sort_values("year_month"))
+        elif olap_op == "Drill-down: State -> City" and "customer_state" in filtered_orders.columns:
+            state_opts = sorted(filtered_orders["customer_state"].dropna().astype(str).unique().tolist())
+            if state_opts:
+                chosen_state = st.selectbox("Select State to Drill Down", state_opts)
+                sub_state = filtered_orders.loc[filtered_orders["customer_state"].astype(str) == chosen_state]
+                if "customer_city" in sub_state.columns:
+                    st.dataframe(sub_state.groupby("customer_city", as_index=False).agg(**agg_spec))
+                else:
+                    st.dataframe(sub_state.groupby("customer_state", as_index=False).agg(**agg_spec))
+
+        if {"customer_state", "year", "order_revenue"}.issubset(filtered_orders.columns):
+            st.subheader("Pivot (Revenue by State vs Year)")
+            swap_axes = st.checkbox("Swap Pivot Axes (Year as Rows, State as Columns)")
+            idx_col, col_dim = ("year", "customer_state") if swap_axes else ("customer_state", "year")
+            pivot_tbl = pd.pivot_table(
+                filtered_orders,
+                values="order_revenue",
+                index=idx_col,
+                columns=col_dim,
+                aggfunc="sum",
+                fill_value=0.0,
+            )
+            st.dataframe(pivot_tbl)
+
+with tab7:
+    st.subheader("Stage 7: Business Insights & Recommendations")
+    if {"customer_state", "is_late"}.issubset(filtered_orders.columns) and not filtered_orders.empty:
+        by_state = (
+            filtered_orders.groupby("customer_state", as_index=False)
+            .agg(
+                orders=("order_id", "nunique"),
+                late_pct=("is_late", lambda s: pd.to_numeric(s, errors="coerce").mean() * 100),
+            )
+            .query("orders >= 50")
+            .sort_values("late_pct", ascending=False)
+        )
+        if not by_state.empty:
+            top_row = by_state.iloc[0]
+            st.info(
+                f"Highest late-delivery state (among states with >= 50 orders): "
+                f"**{top_row['customer_state']}** at **{top_row['late_pct']:.1f}%** late across **{int(top_row['orders']):,}** orders."
+            )
+
+    st.markdown(
+        "1. **Renegotiate Carrier SLAs in High-Delay States:** Prioritize regional fulfillment hubs and backup carriers on corridors with the highest late-delivery rates.\n"
+        "2. **Tighten Seller Handling Windows:** Flag sellers whose `seller_handling_days` exceeds the marketplace average before carrier handoff.\n"
+        "3. **Reduce Freight-to-Price Friction:** Bundle heavy, low-price items or set free-shipping thresholds where shipping consumes a large share of item price.\n"
+        "4. **Target RFM Segments Differently:** Reward *Champions* and *Loyal* segments with early access, and send win-back offers to *At-Risk* and *Hibernating* customers.\n"
+        "5. **Trigger Proactive Late-Order Alerts:** Use the leak-free `is_late` model at order approval to warn high-risk buyers before the estimated delivery date passes."
+    )
